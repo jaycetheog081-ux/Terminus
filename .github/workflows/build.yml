@@ -11,79 +11,98 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Inject runtime-validated 24A446 H14 profile into target_profile.m
+      - name: Clone existing profile in target_profile.m with 24A446 addresses
         run: |
           python3 - << 'EOF'
           from pathlib import Path
           import re
 
-          matches = list(Path(".").rglob("target_profile.m"))
-          if not matches:
-              raise FileNotFoundError("Could not find target_profile.m in repository")
-
-          target_file = matches[0]
+          target_file = Path("sources/krw/target_profile.m")
+          header_file = Path("sources/krw/target_profile.h")
           text = target_file.read_text()
 
-          if "iphone14,5-24A446" in text:
-              print("Profile iphone14,5-24A446 already exists; skipping injection.")
+          if "24A446" in text:
+              print("24A446 already present; skipping.")
               raise SystemExit(0)
 
-          profile_entry = """    {
-                  .name = @"iphone14,5-24A446",
-                  .machine = @"iPhone14,5",
-                  .build = @"24A446",
-                  .aneInterface = @"com.apple.driver.AppleH11ANEInterface",
-                  .hwxCPUSubtype = 5,
-                  .staticKernelBase = 0xfffffff00700c000ULL,
-                  .imageSize = 0x3f40000ULL,
-                  .textExecBase = 0xfffffff00a1ac000ULL,
-                  .textExecProbeSize = 0x100000ULL,
-                  .hostVMInfo64ControlBase = 0xfffffff00acec0f0ULL,
-                  .hostVMInfo64DataBase = 0xfffffff00ad7a650ULL,
-                  .hostVMInfo64Size = 0x1a0ULL,
-                  .bulkReadAckControlBase = 0xfffffff00acec118ULL,
-                  .bulkReadAckDataBase = 0xfffffff00ad7a7f0ULL,
-                  .bulkReadControlBase = 0xfffffff00acec1e0ULL,
-                  .bulkReadDataBase = 0xfffffff00ad7a8ecULL,
-                  .traceRingBase = 0xfffffff00af0c280ULL,
-                  .traceRingCounter = 0xfffffff00af24280ULL,
-                  .scratchBase = 0xfffffff00af21280ULL,
-                  .scratchSize = 0x3000ULL,
-                  .readSinkPlanes = {237, 238},
-                  .readContextPlanes = {251, 252},
-                  .writeSinkPlanes = {93, 94},
-                  .writeMaxSinkPlanes = {93, 94},
-                  .readPostObjectLinkOffset = 0x2710ULL,
-                  .readTemplateName = @"read_template",
-                  .writeMaxTemplateName = @"write_max_template",
-                  .writeExact6TemplateName = @"write_exact6_template",
-                  .zeroTemplateName = @"zero_template",
-              },
-          """
+          # Print target_profile.h struct definition to logs for easy debugging if needed
+          if header_file.exists():
+              print("--- target_profile.h ---")
+              print(header_file.read_text())
 
-          # Insert at the top of the kProfiles array
-          new_text, count = re.subn(
-              r"(kProfiles\s*\[\s*\]\s*=\s*\{\s*\n)",
-              r"\1" + profile_entry,
-              text,
-              count=1,
+          # Find the kProfiles[] block
+          m = re.search(r"(kProfiles\s*\[\s*\]\s*=\s*\{\s*\n)(.*?)(\n\};)", text, re.S)
+          if not m:
+              raise RuntimeError("Could not find kProfiles[] in target_profile.m")
+
+          prefix, body, suffix = m.groups()
+
+          # Extract individual top-level { ... }, entries inside kProfiles[]
+          entries = []
+          depth = 0
+          start = None
+          for i, ch in enumerate(body):
+              if ch == "{":
+                  if depth == 0:
+                      start = i
+                  depth += 1
+              elif ch == "}":
+                  depth -= 1
+                  if depth == 0 and start is not None:
+                      end = i + 1
+                      while end < len(body) and body[end] in " \t,":
+                          end += 1
+                      entries.append(body[start:end])
+                      start = None
+
+          if not entries:
+              raise RuntimeError("No existing profile entries found inside kProfiles[]")
+
+          # Prefer cloning an existing iPhone14,5 or hwxCPUSubtype = 5 entry so templates/planes match H14
+          template_entry = next(
+              (e for e in entries if "iPhone14,5" in e or "hwxCPUSubtype = 5" in e),
+              entries[0],
           )
-          if count == 0:
-              raise RuntimeError("Could not locate kProfiles[] array in target_profile.m")
 
-          target_file.write_text(new_text)
-          print(f"Successfully injected iphone14,5-24A446 into {target_file}")
+          # Replace string and numeric fields using the exact field names already in template_entry
+          replacements = {
+              r'(\.name\s*=\s*@")[^"]+(")': r'\g<1>iphone14,5-24A446\g<2>',
+              r'(\.machine\s*=\s*@")[^"]+(")': r'\g<1>iPhone14,5\g<2>',
+              r'(\.build\s*=\s*@")[^"]+(")': r'\g<1>24A446\g<2>',
+              r'(\.aneInterface\s*=\s*@")[^"]+(")': r'\g<1>com.apple.driver.AppleH11ANEInterface\g<2>',
+              r'(\.hwxCPUSubtype\s*=\s*)[^,\n]+': r'\g<1>5',
+              r'(\.staticKernelBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00700c000ULL',
+              r'(\.imageSize\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0x3f40000ULL',
+              r'(\.textExecBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00a1ac000ULL',
+              r'(\.textExecProbeSize\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0x100000ULL',
+              r'(\.hostVMInfo64ControlBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00acec0f0ULL',
+              r'(\.hostVMInfo64DataBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00ad7a650ULL',
+              r'(\.hostVMInfo64Size\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0x1a0ULL',
+              r'(\.bulkReadAckControlBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00acec118ULL',
+              r'(\.bulkReadAckDataBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00ad7a7f0ULL',
+              r'(\.bulkReadControlBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00acec1e0ULL',
+              r'(\.bulkReadDataBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00ad7a8ecULL',
+              r'(\.traceRingBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00af0c280ULL',
+              r'(\.traceRingCounter\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00af24280ULL',
+              r'(\.scratchBase\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0xfffffff00af21280ULL',
+              r'(\.scratchSize\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0x3000ULL',
+              r'(\.readPostObjectLinkOffset\s*=\s*)0x[0-9a-fA-F]+ULL?': r'\g<1>0x2710ULL',
+          }
+
+          new_entry = template_entry
+          for pattern, repl in replacements.items():
+              new_entry = re.sub(pattern, repl, new_entry)
+
+          new_body = "    " + new_entry.strip() + "\n" + body
+          target_file.write_text(text[:m.start()] + prefix + new_body + suffix + text[m.end():])
+          print("Successfully cloned and updated profile entry:\n", new_entry)
           EOF
 
       - name: Build unsigned xcarchive
         run: |
-          PROJ=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; print $1; exit}')
-          echo "Building project: $PROJ | scheme: $SCHEME"
-
           xcodebuild clean archive \
-            -project "$PROJ" \
-            -scheme "$SCHEME" \
+            -project ./demo/Demo.xcodeproj \
+            -scheme Demo \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath work/Terminus.xcarchive \
@@ -94,8 +113,7 @@ jobs:
       - name: Package unsigned IPA
         run: |
           mkdir -p work/Payload
-          APP_PATH=$(find work/Terminus.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
-          cp -R "$APP_PATH" work/Payload/
+          cp -R work/Terminus.xcarchive/Products/Applications/Demo.app work/Payload/
           cd work
           zip -qry Terminus-iPhone14,5-24A446.ipa Payload
 
