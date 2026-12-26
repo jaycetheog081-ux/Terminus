@@ -1,53 +1,106 @@
-name: Build Terminus IPA (iPhone14,5 24A437)
+name: Build Terminus Unsigned IPA (iPhone14,5 - 24A446)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-ipa:
     runs-on: macos-15-intel
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ipsw tool
-        run: brew install blacktop/tap/ipsw
-
-      - name: Download & Decompress iPhone14,5 (24A437) Kernelcache
+      - name: Inject runtime-validated 24A446 H14 profile into target_profile.m
         run: |
-          mkdir -p work/dec
-          ipsw download ipsw --device iPhone14,5 --build 24A437 --pattern "kernelcache.*" --output work/
-          KFILE=$(find work -maxdepth 2 -name "kernelcache.*" -type f | head -n 1)
-          ipsw kernel dec "$KFILE" -o work/dec
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
 
-      - name: Patch target_profile.m
-        run: |
-          RAW_KC=$(find work/dec -type f | head -n 1)
-          echo "Using decompressed kernelcache: $RAW_KC"
-          DERIVE_PY=$(find . -name "*.py" -exec grep -l "find_host_stats" {} + | head -n 1)
-          TARGET_M=$(find . -name "target_profile.m" | head -n 1)
-          python3 scripts/add_profile.py "$RAW_KC" "$DERIVE_PY" "$TARGET_M"
+          matches = list(Path(".").rglob("target_profile.m"))
+          if not matches:
+              raise FileNotFoundError("Could not find target_profile.m in repository")
 
-      - name: Build Unsigned IPA
+          target_file = matches[0]
+          text = target_file.read_text()
+
+          if "iphone14,5-24A446" in text:
+              print("Profile iphone14,5-24A446 already exists; skipping injection.")
+              raise SystemExit(0)
+
+          profile_entry = """    {
+                  .name = @"iphone14,5-24A446",
+                  .machine = @"iPhone14,5",
+                  .build = @"24A446",
+                  .aneInterface = @"com.apple.driver.AppleH11ANEInterface",
+                  .hwxCPUSubtype = 5,
+                  .staticKernelBase = 0xfffffff00700c000ULL,
+                  .imageSize = 0x3f40000ULL,
+                  .textExecBase = 0xfffffff00a1ac000ULL,
+                  .textExecProbeSize = 0x100000ULL,
+                  .hostVMInfo64ControlBase = 0xfffffff00acec0f0ULL,
+                  .hostVMInfo64DataBase = 0xfffffff00ad7a650ULL,
+                  .hostVMInfo64Size = 0x1a0ULL,
+                  .bulkReadAckControlBase = 0xfffffff00acec118ULL,
+                  .bulkReadAckDataBase = 0xfffffff00ad7a7f0ULL,
+                  .bulkReadControlBase = 0xfffffff00acec1e0ULL,
+                  .bulkReadDataBase = 0xfffffff00ad7a8ecULL,
+                  .traceRingBase = 0xfffffff00af0c280ULL,
+                  .traceRingCounter = 0xfffffff00af24280ULL,
+                  .scratchBase = 0xfffffff00af21280ULL,
+                  .scratchSize = 0x3000ULL,
+                  .readSinkPlanes = {237, 238},
+                  .readContextPlanes = {251, 252},
+                  .writeSinkPlanes = {93, 94},
+                  .writeMaxSinkPlanes = {93, 94},
+                  .readPostObjectLinkOffset = 0x2710ULL,
+                  .readTemplateName = @"read_template",
+                  .writeMaxTemplateName = @"write_max_template",
+                  .writeExact6TemplateName = @"write_exact6_template",
+                  .zeroTemplateName = @"zero_template",
+              },
+          """
+
+          # Insert at the top of the kProfiles array
+          new_text, count = re.subn(
+              r"(kProfiles\s*\[\s*\]\s*=\s*\{\s*\n)",
+              r"\1" + profile_entry,
+              text,
+              count=1,
+          )
+          if count == 0:
+              raise RuntimeError("Could not locate kProfiles[] array in target_profile.m")
+
+          target_file.write_text(new_text)
+          print(f"Successfully injected iphone14,5-24A446 into {target_file}")
+          EOF
+
+      - name: Build unsigned xcarchive
         run: |
           PROJ=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
-          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; print $1}')
+          SCHEME=$(xcodebuild -list -project "$PROJ" | awk '/Schemes:/{getline; print $1; exit}')
+          echo "Building project: $PROJ | scheme: $SCHEME"
+
           xcodebuild clean archive \
             -project "$PROJ" \
             -scheme "$SCHEME" \
             -configuration Release \
-            -destination "generic/platform=iOS" \
+            -destination 'generic/platform=iOS' \
             -archivePath work/Terminus.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_IDENTITY=""
 
+      - name: Package unsigned IPA
+        run: |
           mkdir -p work/Payload
-          cp -r work/Terminus.xcarchive/Products/Applications/*.app work/Payload/
-          cd work && zip -r Terminus-iPhone14,5-24A437.ipa Payload
+          APP_PATH=$(find work/Terminus.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          cp -R "$APP_PATH" work/Payload/
+          cd work
+          zip -qry Terminus-iPhone14,5-24A446.ipa Payload
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Terminus-iPhone14,5-24A437
-          path: work/Terminus-iPhone14,5-24A437.ipa
+          name: Terminus-iPhone14,5-24A446-IPA
+          path: work/Terminus-iPhone14,5-24A446.ipa
