@@ -1,0 +1,50 @@
+name: Extract 24A437 & Build Terminus IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipsw_url:
+        description: 'Direct Apple CDN IPSW URL for iPhone14,5 (24A437)'
+        required: true
+        type: string
+
+jobs:
+  extract-and-build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Fork
+        uses: actions/checkout@v4
+
+      - name: Install Kernel Tools
+        run: |
+          pip3 install pyimg4 remotezip
+
+      - name: Download & Unpack 24A437 Kernelcache
+        run: |
+          python3 -c "from remotezip import RemoteZip; z = RemoteZip('${{ github.event.inputs.ipsw_url }}'); z.extract('kernelcache.release.iphone14')"
+          pyimg4 im4p extract -i kernelcache.release.iphone14 -o kernel.macho
+          ls -lh kernel.macho
+
+      - name: Upload Unpacked Kernel Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-macho-24A437
+          path: kernel.macho
+
+      - name: Build Unsigned IPA
+        continue-on-error: true
+        run: |
+          SCHEME=$(xcodebuild -list -json | python3 -c "import sys, json; print(json.load(sys.stdin)['project']['schemes'][0])")
+          xcodebuild -scheme "$SCHEME" -sdk iphoneos -configuration Release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR=build
+          mkdir -p Payload
+          cp -r build/*.app Payload/
+          zip -r Terminus-24A437.ipa Payload
+
+      - name: Upload Compiled IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Terminus-iPhone14-5-IPA
+          path: Terminus-24A437.ipa
