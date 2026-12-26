@@ -15,16 +15,18 @@ jobs:
 
       - name: Download & Decompress iPhone14,5 (24A437) Kernelcache
         run: |
-          mkdir -p work
+          mkdir -p work/dec
           ipsw download ipsw --device iPhone14,5 --build 24A437 --pattern "kernelcache.*" --output work/
-          KFILE=$(find work -name "kernelcache.*" | head -n 1)
-          ipsw kernel dec "$KFILE" -o work/kernelcache.raw
+          KFILE=$(find work -maxdepth 2 -name "kernelcache.*" -type f | head -n 1)
+          ipsw kernel dec "$KFILE" -o work/dec
 
       - name: Patch target_profile.m
         run: |
+          RAW_KC=$(find work/dec -type f | head -n 1)
+          echo "Using decompressed kernelcache: $RAW_KC"
           DERIVE_PY=$(find . -name "*.py" -exec grep -l "find_host_stats" {} + | head -n 1)
           TARGET_M=$(find . -name "target_profile.m" | head -n 1)
-          python3 scripts/add_profile.py work/kernelcache.raw "$DERIVE_PY" "$TARGET_M"
+          python3 scripts/add_profile.py "$RAW_KC" "$DERIVE_PY" "$TARGET_M"
 
       - name: Build Unsigned IPA
         run: |
